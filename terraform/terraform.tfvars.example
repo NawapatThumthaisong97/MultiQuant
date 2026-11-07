@@ -1,0 +1,26 @@
+# ==============================================================================
+# MultiQuant Terraform Configuration Variables (Example)
+# Copy this file to 'terraform.tfvars' and customize if needed.
+# ==============================================================================
+
+aws_region   = "ap-northeast-1" # Tokyo (Co-located with Binance Matching Engine)
+project_name = "multiquant"
+environment  = "prod"
+
+# Instance sizing:
+# - 't3.micro': 1 GB RAM (Free Tier eligible for 12 months)
+# - 't3.small': 2 GB RAM (Recommended: smooth run for Python + Redis + Prometheus + Grafana)
+instance_type = "t3.small"
+
+# EBS Root Disk (gp3 SSD with encryption):
+root_volume_size = 20
+
+# Automated daily SQLite state backup to encrypted S3 bucket:
+enable_s3_backup = true
+
+# Zero-Inbound Ports Security:
+# Leave enable_ssh = false to connect 100% securely via AWS SSM Session Manager.
+# Only set enable_ssh = true if you strictly need native SSH over port 22.
+enable_ssh       = false
+allowed_ssh_cidr = ""
+
