@@ -20,11 +20,15 @@ class RollingBarBuffer:
         self._buffers: dict[str, deque[BarData]] = {}
 
     def add_bar(self, bar: BarData) -> None:
-        """Append a completed bar to the symbol's buffer."""
+        """Append a bar, or replace the last one if it is an update of the same candle."""
         symbol = bar.symbol.upper()
         if symbol not in self._buffers:
             self._buffers[symbol] = deque(maxlen=self.maxlen)
-        self._buffers[symbol].append(bar)
+        buf = self._buffers[symbol]
+        if buf and buf[-1].timestamp == bar.timestamp:
+            buf[-1] = bar
+        else:
+            buf.append(bar)
 
     def get_bars(self, symbol: str) -> list[BarData]:
         """Retrieve raw BarData list for symbol."""
@@ -54,7 +58,7 @@ class RollingBarBuffer:
         }
 
         # Polars schema enforcement
-        return pl.DataFrame(
+        df = pl.DataFrame(
             data,
             schema={
                 "timestamp": pl.Datetime("us", "UTC"),
@@ -64,7 +68,11 @@ class RollingBarBuffer:
                 "close": pl.Float64,
                 "volume": pl.Float64,
             },
-        ).sort("timestamp")
+        )
+        taker = [b.taker_buy_volume for b in bars]
+        if None not in taker:
+            df = df.with_columns(pl.Series("taker_buy_volume", taker, dtype=pl.Float64))
+        return df.sort("timestamp")
 
     def clear(self, symbol: str | None = None) -> None:
         """Clear buffer for a specific symbol or all symbols."""

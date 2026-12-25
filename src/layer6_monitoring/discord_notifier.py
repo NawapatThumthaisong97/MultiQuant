@@ -173,6 +173,8 @@ class DiscordNotifier:
         sl_pct = abs(entry_price - stop_loss) / entry_price * 100.0
         tp_pct = abs(take_profit - entry_price) / entry_price * 100.0
 
+        reward = abs(take_profit - entry_price) / max(abs(entry_price - stop_loss), 1e-9)
+
         title = f"{direction_emoji} POSITION OPENED: {symbol}"
         description = (
             f"Opened a new {direction_emoji} position based on **{strategy_name}** signal."
@@ -196,7 +198,7 @@ class DiscordNotifier:
                 "value": f"${take_profit:,.2f} (+{tp_pct:.2f}%)",
                 "inline": True,
             },
-            {"name": "Risk : Reward", "value": "1 : 1.5", "inline": True},
+            {"name": "Risk : Reward", "value": f"1 : {reward:.1f}", "inline": True},
             {"name": "Execution Fee", "value": f"${fees:.2f}", "inline": True},
         ]
         return await self.send_embed(

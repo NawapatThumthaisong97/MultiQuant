@@ -146,3 +146,20 @@ async def test_oms_engine_market_and_limit_execution():
     assert triggered_fills[0].order_id == "ord_lmt_1"
     assert len(oms.get_open_orders()) == 0
     assert oms.get_positions()["BTCUSDT"].quantity == pytest.approx(0.7)  # 0.5 + 0.2
+
+
+def test_position_tracker_charges_entry_fee():
+    tracker = PositionTracker()
+    for order_id, side in (("1", OrderSide.BUY), ("2", OrderSide.SELL)):
+        tracker.process_fill(
+            FillEvent(
+                order_id=order_id,
+                symbol="BTCUSDT",
+                side=side,
+                status=OrderStatus.FILLED,
+                filled_quantity=1.0,
+                filled_price=50000.0,
+                fee=20.0,
+            )
+        )
+    assert tracker.total_realized_pnl == pytest.approx(-40.0)

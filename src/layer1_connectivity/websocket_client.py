@@ -69,7 +69,7 @@ class BinanceWebSocketFeed(BaseMarketFeed):
         if len(streams) == 1:
             return f"{self.base_ws_url}/{streams[0]}"
         stream_param = "/".join(streams)
-        return f"wss://stream.binance.com:9443/stream?streams={stream_param}"
+        return f"{self.base_ws_url.removesuffix('/ws')}/stream?streams={stream_param}"
 
     async def connect(self) -> None:
         """Start connection lifecycle loop in background."""
@@ -158,9 +158,8 @@ class BinanceWebSocketFeed(BaseMarketFeed):
                 break
 
             # Exponential backoff with Full Jitter: Sleep = Uniform(0, min(max_backoff, base * 2^attempt))
-            calculated_backoff = min(
-                self.max_backoff_sec, self.base_backoff_sec * (2 ** (self._reconnect_count - 1))
-            )
+            exponent = min(self._reconnect_count - 1, 16)  # A huge power would overflow float
+            calculated_backoff = min(self.max_backoff_sec, self.base_backoff_sec * (2**exponent))
             jittered_sleep = random.uniform(0.5, calculated_backoff)
             logger.info(
                 "Reconnecting in %.2f seconds (attempt %d/%d)...",

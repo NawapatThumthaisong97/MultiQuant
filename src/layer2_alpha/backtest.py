@@ -16,7 +16,7 @@ Strictly simulates MultiQuant's Layer 2, Layer 3 (Risk), and Layer 4 (OMS Slippa
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -54,6 +54,8 @@ class BacktestMetrics:
     losing_trades: int
     total_fees_paid: float
     total_slippage_paid: float
+    trades: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    open_trade: dict[str, Any] | None = None  # Entry of a position still held at the end
 
 
 class BacktestEngine:
@@ -99,7 +101,6 @@ class BacktestEngine:
         df_calc = self._prepare_indicators(df, fast_period, slow_period, trend_period)
 
         capital = self.initial_capital
-        peak_equity = capital
         cash = capital
         position_qty = 0.0
         position_side = 0  # 1: Long, -1: Short, 0: Flat
@@ -147,15 +148,6 @@ class BacktestEngine:
             high_p = highs[i]
             low_p = lows[i]
             atr_val = atrs[i]
-
-            # Mark to Market valuation
-            unrealized_pnl = (close_p - entry_price) * position_qty if position_side != 0 else 0.0
-            curr_equity = (
-                cash + (position_qty * close_p if position_side == 1 else 0.0) + unrealized_pnl
-            )
-            if curr_equity > peak_equity:
-                peak_equity = curr_equity
-            equity_curve.append(curr_equity)
 
             # ---------------------------------------------------------
             # 1. Manage Active Position (Stop Loss / Take Profit)
@@ -209,6 +201,16 @@ class BacktestEngine:
                     )
                     position_qty = 0.0
                     position_side = 0
+
+            # Mark to market after exits. Long cash already excludes the position's cost;
+            # short cash does not include sale proceeds, so only its PnL is added.
+            if position_side == 1:
+                curr_equity = cash + position_qty * close_p
+            elif position_side == -1:
+                curr_equity = cash + (entry_price - close_p) * position_qty
+            else:
+                curr_equity = cash
+            equity_curve.append(curr_equity)
 
             # ---------------------------------------------------------
             # 2. Check for Fresh Entries if Flat
@@ -491,6 +493,7 @@ class BacktestEngine:
     ) -> BacktestMetrics:
         """
         Fast NumPy-accelerated event-driven execution loop for 5-minute presets over 89,000+ bars.
+        Optional column `funding_per_unit`: funding a long of 1 unit pays as that bar opens.
         """
         closes = df_prepared["close"].to_numpy()
         highs = df_prepared["high"].to_numpy()
@@ -507,6 +510,14 @@ class BacktestEngine:
         sl_p = 0.0
         tp_p = 0.0
         last_exit_i = -999999
+        entry_i = 0
+        entry_fee = 0.0
+        paid_funding = 0.0
+        funding = (
+            df_prepared["funding_per_unit"].to_numpy()
+            if "funding_per_unit" in df_prepared.columns
+            else np.zeros(len(closes))
+        )
 
         trades: list[dict[str, Any]] = []
         total_fees = 0.0
@@ -519,12 +530,18 @@ class BacktestEngine:
             high_p = float(highs[i])
             low_p = float(lows[i])
 
+            # Entered at the close of bar i-1 means not yet holding when bar i opens
+            if pos_side != 0 and funding[i] != 0.0 and entry_i < i - 1:
+                cost = pos_side * pos_qty * float(funding[i])
+                cash -= cost
+                paid_funding += cost
+
             if pos_side == 1:
                 if low_p <= sl_p or high_p >= tp_p:
                     ex = sl_p if low_p <= sl_p else tp_p
                     act_ex = ex * (1.0 - self.slippage_fraction)
                     fee = act_ex * pos_qty * self.taker_fee_pct
-                    pnl = (act_ex - entry_p) * pos_qty - fee
+                    pnl = (act_ex - entry_p) * pos_qty - fee - entry_fee - paid_funding
                     cash += (pos_qty * act_ex) - fee
                     total_fees += fee
                     total_slippage += abs(ex - act_ex) * pos_qty
@@ -532,6 +549,10 @@ class BacktestEngine:
                         {
                             "exit_time": timestamps[i],
                             "side": "LONG",
+                            "entry_time": timestamps[entry_i],
+                            "entry_price": entry_p,
+                            "exit_price": act_ex,
+                            "quantity": pos_qty,
                             "pnl": pnl,
                             "reason": "SL" if low_p <= sl_p else "TP",
                             "is_win": pnl > 0,
@@ -545,14 +566,18 @@ class BacktestEngine:
                     ex = sl_p if high_p >= sl_p else tp_p
                     act_ex = ex * (1.0 + self.slippage_fraction)
                     fee = act_ex * pos_qty * self.taker_fee_pct
-                    pnl = (entry_p - act_ex) * pos_qty - fee
-                    cash += pnl
+                    pnl = (entry_p - act_ex) * pos_qty - fee - entry_fee - paid_funding
+                    cash += (entry_p - act_ex) * pos_qty - fee
                     total_fees += fee
                     total_slippage += abs(act_ex - ex) * pos_qty
                     trades.append(
                         {
                             "exit_time": timestamps[i],
                             "side": "SHORT",
+                            "entry_time": timestamps[entry_i],
+                            "entry_price": entry_p,
+                            "exit_price": act_ex,
+                            "quantity": pos_qty,
                             "pnl": pnl,
                             "reason": "SL" if high_p >= sl_p else "TP",
                             "is_win": pnl > 0,
@@ -589,6 +614,9 @@ class BacktestEngine:
                     pos_side = s
                     pos_qty = qty
                     entry_p = act_en
+                    entry_i = i
+                    entry_fee = fee
+                    paid_funding = 0.0
                     if s == 1:
                         sl_p = act_en - stop_dist
                         tp_p = act_en + tp_dist
@@ -599,7 +627,7 @@ class BacktestEngine:
                         cash -= fee
 
         final_equity = equity_curve[-1] if equity_curve else capital
-        return self._calculate_metrics(
+        metrics = self._calculate_metrics(
             strategy_name,
             capital,
             final_equity,
@@ -608,6 +636,16 @@ class BacktestEngine:
             total_fees,
             total_slippage,
             bars_per_year=365.0 * 288.0,
+        )
+        if pos_side == 0:
+            return metrics
+        return replace(
+            metrics,
+            open_trade={
+                "side": "LONG" if pos_side == 1 else "SHORT",
+                "entry_time": timestamps[entry_i],
+                "entry_price": entry_p,
+            },
         )
 
     def _calculate_metrics(
@@ -678,4 +716,5 @@ class BacktestEngine:
             losing_trades=loss_count,
             total_fees_paid=round(total_fees, 4),
             total_slippage_paid=round(total_slippage, 4),
+            trades=trades,
         )

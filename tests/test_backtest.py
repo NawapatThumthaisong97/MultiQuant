@@ -1,4 +1,5 @@
 import polars as pl
+import pytest
 
 from src.layer2_alpha.backtest import BacktestEngine
 from src.layer2_alpha.strategies import MTFVolatilitySqueezeAlpha
@@ -80,3 +81,37 @@ def test_backtest_5m_presets():
 
     strat = MTFVolatilitySqueezeAlpha(warmup_period=50)
     _ = strat.generate_signal("BTCUSDT", df)
+
+
+@pytest.mark.parametrize("side", [1, -1])
+def test_3tier_equity_counts_open_position_once(side):
+    # Drift against the trade, then a steady reversal: one cross, still open at the end.
+    prices = [100.0 - side * 0.1 * i for i in range(60)]
+    prices += [prices[-1] + side * 0.5 * i for i in range(1, 41)]
+    df = pl.DataFrame(
+        {
+            "timestamp": list(range(100)),
+            "open": prices,
+            "high": prices,
+            "low": prices,
+            "close": prices,
+            "volume": [1.0] * 100,
+        }
+    )
+    engine = BacktestEngine(
+        initial_capital=10_000.0,
+        taker_fee_pct=0.0,
+        slippage_bps=0.0,
+        atr_multiplier=1000.0,
+        risk_reward_ratio=1000.0,
+    )
+    metrics, calc = engine.run(df, use_trend_filter=False, use_volatility_filter=False)
+
+    above = (calc["ema_fast"] > calc["ema_slow"]).to_list()
+    entry = next(i for i in range(2, 100) if above[i] != above[i - 1])
+    stop = max(calc["atr"][entry] * 1000.0, prices[entry] * 0.006)
+    qty = min(200.0 / stop, 4_000.0 / prices[entry])
+    expected = 10_000.0 + side * qty * (prices[-1] - prices[entry])
+    assert metrics.total_trades == 0
+    assert expected > 10_000.0
+    assert metrics.final_equity == pytest.approx(expected, abs=0.01)

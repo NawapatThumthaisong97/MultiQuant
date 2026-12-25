@@ -108,6 +108,7 @@ class MarketDataParser:
             "h": "0.0025",  // High price
             "l": "0.0015",  // Low price
             "v": "1000",    // Base asset volume
+            "V": "600",     // Taker buy base asset volume
             "x": false      // Is this kline closed?
           }
         }
@@ -131,6 +132,8 @@ class MarketDataParser:
                 close=float(k["c"]),
                 volume=float(k.get("v", 0.0)),
                 timeframe=k.get("i", "1m"),
+                taker_buy_volume=float(k["V"]) if "V" in k else None,
+                is_closed=bool(k.get("x", True)),
             )
         except (ValueError, KeyError) as e:
             logger.error("Failed to parse Binance kline: %s", e)

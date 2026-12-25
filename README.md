@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/python-3.11%20%7C%203.12-3776AB.svg?logo=python&logoColor=white" alt="Python 3.11 | 3.12" />
   <img src="https://img.shields.io/badge/code%20style-ruff-000000.svg?logo=ruff&logoColor=white" alt="Code Style: Ruff" />
   <img src="https://img.shields.io/badge/type%20checked-mypy-blue.svg?logo=python&logoColor=white" alt="Type Checked: MyPy" />
-  <img src="https://img.shields.io/badge/tests-33%2F33%20passed-success.svg?logo=pytest&logoColor=white" alt="Tests 100% Passed" />
+  <img src="https://img.shields.io/badge/tests-63%2F63%20passed-success.svg?logo=pytest&logoColor=white" alt="Tests 100% Passed" />
   <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" />
 </p>
 
@@ -129,27 +129,26 @@ When executing live paper trading against Binance real-time feeds:
 
 MultiQuant features a high-performance Polars & NumPy event-driven backtesting engine that simulates realistic exchange execution, including **taker fees (5 bps/leg)**, **adverse slippage (3 bps/leg)**, and dynamic volatility capital sizing.
 
-### 1. Full-Year 2026 5-Minute BTCUSDT Benchmark (89,050 Candles | $50 Initial Capital)
+### Five-minute presets on USD-M futures (net of fees, slippage and funding)
 
-Tested across the entire year (`2025-12-31` to `2026-11-05`, where **BTC Buy & Hold returned `-13.31%`** with a **`-40.97%` Max Drawdown** from `$97,924` to `$57,800`), comparing **6 Orthogonal Strategy Presets**:
+`P6` (`MTFVolatilitySqueezeAlpha`) combines a volatility squeeze, an 8h Donchian breakout, 1h/12h EMA alignment and taker order flow, with a stop of at least 1.5% and a 1:3 target.
 
-| Preset Combo | Core Orthogonal Indicators | Trades | Win Rate | Profit Factor | Net Return | Sharpe | Max DD | Fees+Slip | Final Equity |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **P1: Retail EMA 9/21** | Raw `EMA(9/21)` Crossover | 1,002 | 34.4% | 0.66 | -61.89% | -8.74 | 62.00% | $23.41 | $19.05 |
-| **P2: Minimalist 3-Pillar** | `EMA(576)` + `Donchian(96)` + `RVOL/Taker` | 132 | 23.5% | 0.90 | -9.50% | -0.70 | 22.46% | $4.99 | $45.25 |
-| **P3: Volatility Squeeze** | `BB Squeeze` + `Donchian(96)` + `EMA(576)` + `Orderflow` | 114 | 35.1% | 1.48 | +30.15% | 2.22 | 7.59% | $4.90 | $65.07 |
-| **P4: Squeeze + ADX Regime** | P3 + `ADX(14) >= 20` Trend Filter | 110 | 33.6% | 1.38 | +23.47% | 1.80 | 9.13% | $4.73 | $61.74 |
-| **P5: Institutional Elite** | P4 + `1h Stationary CVD` + `DI+/DI-` | 108 | 34.3% | 1.42 | +25.45% | 1.93 | 9.13% | $4.70 | $62.73 |
-| **P6: MTF Squeeze Champion (★ BEST)** | **P3 + `1h/12h EMA Alignment` (`EMA 12 > EMA 144`)** | **113** | **35.4%** | **1.50** | **+31.11%** | **2.28** | **7.59%** | **$4.89** | **$65.56** |
+| Market and period | Buy & hold | P3 return | P6 trades | P6 profit factor | P6 return | P6 max DD |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| BTCUSDT 2023 | +156.0% | -14.1% | 137 | 0.77 | -17.4% | 25.4% |
+| BTCUSDT 2024 | +120.4% | -11.6% | 189 | 0.86 | -14.0% | 21.7% |
+| BTCUSDT 2025 | -6.5% | -5.6% | 132 | 0.88 | -8.8% | 16.9% |
+| BTCUSDT 2026 (to 25 Dec) | -42.7% | -3.4% | 151 | 0.98 | -1.1% | 12.7% |
+| XAUUSDT 2026 (to 25 Dec) | -15.8% | +5.4% | 62 | 1.15 | +5.4% | 7.4% |
 
-> 💡 **Key Quantitative Finding ("Less is More" / Fractal Orthogonality)**:
-> On 5-minute BTC bars, stacking collinear oscillators causes severe lag, while raw crossovers suffer fatal fee bleed (`$23.41` in fees across 1,002 trades). Combining **4 strictly orthogonal dimensions** in **Preset 6 (`P6_MTF_SQUEEZE_CHAMPION` / `MTFVolatilitySqueezeAlpha`)** — *Fractal Multi-Timeframe Trend (`1h EMA 12 > 12h EMA 144` & `Close > 48h EMA 576`) + Volatility Compression (`BB Squeeze`) + 8h Structural Breakout (`Donchian 96`) + Aggressive Taker Orderflow (`RVOL >= 2.0`, `Taker Buy >= 58%`)* with asymmetric $1:3.0$ Risk:Reward — generates **+31.11% Net Return (+44.42% Alpha over BTC)** with a **2.28 Sharpe Ratio** and **7.59% Max Drawdown**.
+> ⚠️ **No preset has a proven edge.** An earlier version of this page reported +31.11% for P6. That was one tuned window (January to 5 November 2026) on **spot** prices. The same window on futures, where shorts can actually be traded, returns -5.1%, because the volume and taker-flow filters pick different candles there.
 
 ```bash
-# Run the Full-Year 5-Minute 5-Preset Benchmark (89,050+ candles)
-python scripts/run_backtest.py --mode 5m-year
+# One year of 5-minute futures candles, all six presets
+python scripts/run_backtest.py --year 2024
+python scripts/run_backtest.py --symbol XAUUSDT
 
-# Run the 1-Hour 3-Tier Microstructure Benchmark (1,000 candles)
+# 1-hour 3-tier microstructure benchmark (1,000 candles)
 python scripts/run_backtest.py --mode 3tier
 ```
 
@@ -189,8 +188,13 @@ This spins up:
 - **Grafana** on port `3000` (pre-configured with the MultiQuant Dashboard)
 
 ### 4. Run Live Paper Trading
-```bash
-python scripts/run_paper_trading.py
+One process per account, on Binance USD-M futures prices. The script restarts the runner after a crash, and the runner restores its position from `data/paper/<SYMBOL>/`.
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\start_paper.ps1 BTCUSDT 8000
+powershell -ExecutionPolicy Bypass -File scripts\start_paper.ps1 XAUUSDT 8001
+
+# Compare the run with a backtest over the same candles
+python scripts/compare_paper.py BTCUSDT
 ```
 View the live dashboard at: **[http://localhost:3000](http://localhost:3000)** *(User: `admin` / Password: `admin`)*
 
@@ -226,7 +230,9 @@ MultiQuant/
 │   └── MultiQuant.md
 ├── scripts/                       # Executable runners and live demo scripts
 │   ├── demo_live_risk.py
-│   ├── run_backtest.py            # 3-Tier quant backtest benchmark runner
+│   ├── run_backtest.py            # Futures preset and 3-tier backtests
+│   ├── compare_paper.py           # Paper run vs backtest over the same candles
+│   ├── start_paper.ps1            # Starts one paper account and restarts it after a crash
 │   └── run_paper_trading.py       # Live visual paper trading runner
 ├── src/
 │   ├── core/                      # Immutable domain models and async EventBus
@@ -236,7 +242,7 @@ MultiQuant/
 │   ├── layer4_oms/                # Order state machine, slippage simulator, & position tracker
 │   ├── layer5_state/              # SQLite WAL mode & Redis cache with memory fallback
 │   └── layer6_monitoring/         # Discord notifier, Prometheus exporter, & Grafana dashboard
-├── tests/                         # Full test suite (33/33 tests pass, 100% coverage)
+├── tests/                         # Full test suite (63 tests)
 ├── docker-compose.yml             # Orchestration for Redis, Prometheus, and Grafana
 ├── pyproject.toml                 # Ruff, MyPy, and Pytest configuration
 ├── requirements.txt               # Production and development dependencies

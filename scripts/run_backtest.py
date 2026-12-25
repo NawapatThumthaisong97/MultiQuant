@@ -1,20 +1,18 @@
 """
 CLI Runner for MultiQuant Historical Backtesting on Binance BTC Data.
 Supports two benchmark modes:
-1. 5m-year (Default): Full-Year 2026 5-Minute BTCUSDT Benchmark across 5 Orthogonal Quant Presets (~89,050 candles).
+1. 5m-year (Default): one year of 5-minute USD-M futures candles, with funding, across 6 presets.
 2. 3tier: 1-Hour 3-Tier Microstructure Benchmark (1,000 candles).
 """
 
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import logging
 import sys
-import time
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Add project root to sys.path
@@ -22,81 +20,26 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-import aiohttp
 import polars as pl
 
+from src.layer1_connectivity.binance_rest import BAR_MS, futures_frame, server_time_ms
 from src.layer2_alpha.backtest import BacktestEngine, BacktestMetrics
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("multiquant.run_backtest")
 
 
-async def fetch_or_load_full_year_5m(
-    symbol: str = "BTCUSDT",
-    cache_path: Path = PROJECT_ROOT / "data" / "btcusdt_5m_2026.parquet",
-    force_refresh: bool = False,
-) -> pl.DataFrame:
-    """Loads full-year 2026 5m candles from local Parquet cache or fetches concurrently from Binance."""
+def load_year_5m(symbol: str, year: int, force_refresh: bool = False) -> pl.DataFrame:
+    """One calendar year (UTC) of USD-M futures 5m candles with funding, cached as Parquet."""
+    cache_path = PROJECT_ROOT / "data" / f"{symbol.lower()}_perp_5m_{year}.parquet"
     if cache_path.exists() and not force_refresh:
-        df = pl.read_parquet(cache_path)
-        logger.info(
-            "Loaded %d cached 5m candles for %s from %s (%s -> %s)",
-            len(df),
-            symbol,
-            cache_path.name,
-            df["timestamp"][0],
-            df["timestamp"][-1],
-        )
-        return df
-
-    start_ts = int(datetime(2026, 1, 1, 0, 0, 0).timestamp() * 1000)
-    end_ts = int(time.time() * 1000)
-    step_ms = 1000 * 5 * 60 * 1000
-    starts = list(range(start_ts, end_ts, step_ms))
-    logger.info("Downloading %d batches of 1,000 5m candles from Binance API...", len(starts))
-
-    sem = asyncio.Semaphore(15)
-
-    async def fetch_batch(session: aiohttp.ClientSession, st: int) -> list[list[str | float | int]]:
-        url = (
-            f"https://api.binance.com/api/v3/klines?symbol={symbol}"
-            f"&interval=5m&limit=1000&startTime={st}"
-        )
-        async with sem:
-            for _ in range(3):
-                try:
-                    async with session.get(url, timeout=15) as resp:
-                        if resp.status == 200:
-                            data: list[list[str | float | int]] = await resp.json()
-                            return data
-                except Exception:
-                    await asyncio.sleep(0.5)
-            return []
-
-    async with aiohttp.ClientSession() as session:
-        batches = await asyncio.gather(*(fetch_batch(session, st) for st in starts))
-
-    rows = []
-    for b in batches:
-        for k in b:
-            raw_ts = int(k[0])
-            rows.append(
-                {
-                    "timestamp_ms": raw_ts,
-                    "timestamp": datetime.utcfromtimestamp(raw_ts / 1000.0),
-                    "open": float(k[1]),
-                    "high": float(k[2]),
-                    "low": float(k[3]),
-                    "close": float(k[4]),
-                    "volume": float(k[5]),
-                    "taker_buy_volume": float(k[9]),
-                }
-            )
-
-    df = pl.DataFrame(rows).unique(subset=["timestamp_ms"]).sort("timestamp_ms")
+        return pl.read_parquet(cache_path)
+    start = int(datetime(year, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    end = int(datetime(year + 1, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)
+    df = futures_frame(symbol, start, min(end, server_time_ms() // BAR_MS * BAR_MS))
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     df.write_parquet(cache_path)
-    logger.info("Saved %d 5m candles to %s", len(df), cache_path)
+    logger.info("Saved %d futures candles to %s", len(df), cache_path)
     return df
 
 
@@ -195,7 +138,7 @@ def print_5m_presets_table(
         f"({len(df):,} bars | {df['timestamp'][0]} -> {df['timestamp'][-1]})"
     )
     print(
-        f"📉 Benchmark BTC Buy & Hold Return: {bh_ret:+.2f}% "
+        f"📉 Benchmark Buy & Hold Return: {bh_ret:+.2f}% "
         f"(Start: ${start_p:,.2f} | High: ${high_p:,.2f} | Low: ${low_p:,.2f} | End: ${end_p:,.2f})"
     )
     print("=" * 122)
@@ -227,15 +170,14 @@ def main() -> None:
         help="Benchmark mode: 5m-year (Full Year 5m Presets) or 3tier (1h 3-Tier)",
     )
     parser.add_argument("--capital", type=float, default=50.0, help="Initial capital in USD")
+    parser.add_argument("--year", type=int, default=2026, help="Calendar year for 5m-year")
     parser.add_argument("--refresh", action="store_true", help="Force re-download of 5m cache")
     args = parser.parse_args()
 
     engine = BacktestEngine(initial_capital=args.capital)
 
     if args.mode == "5m-year":
-        df_5m = asyncio.run(
-            fetch_or_load_full_year_5m(symbol=args.symbol, force_refresh=args.refresh)
-        )
+        df_5m = load_year_5m(args.symbol, args.year, force_refresh=args.refresh)
         df_prep = engine.prepare_5m_preset_signals(df_5m)
 
         presets = [
@@ -244,7 +186,7 @@ def main() -> None:
             ("P3_VOLATILITY_SQUEEZE", "P3: Volatility Squeeze Breakout", 0.015, 4.5, 3.0, 72),
             ("P4_SQUEEZE_ADX_REGIME", "P4: Squeeze + ADX Trend Regime", 0.015, 4.5, 3.0, 72),
             ("P5_INSTITUTIONAL_ELITE", "P5: Institutional Orderflow + 1h CVD", 0.015, 4.5, 3.0, 72),
-            ("P6_MTF_SQUEEZE_CHAMPION", "P6: MTF Squeeze + 1h/12h (★ BEST)", 0.015, 4.5, 3.0, 72),
+            ("P6_MTF_SQUEEZE_CHAMPION", "P6: MTF Squeeze + 1h/12h", 0.015, 4.5, 3.0, 72),
         ]
 
         results: list[BacktestMetrics] = []

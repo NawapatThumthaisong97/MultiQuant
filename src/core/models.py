@@ -79,6 +79,8 @@ class BarData(ImmutableBaseModel):
     close: float
     volume: float
     timeframe: str = "1m"
+    taker_buy_volume: float | None = None
+    is_closed: bool = True
 
 
 class AlphaSignal(ImmutableBaseModel):
@@ -102,6 +104,7 @@ class OrderRequest(ImmutableBaseModel):
     quantity: float = Field(gt=0.0)
     price: float | None = None
     stop_price: float | None = None
+    take_profit_price: float | None = None
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
     client_tag: str | None = None
 

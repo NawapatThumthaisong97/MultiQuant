@@ -21,7 +21,10 @@ from src.core.models import (
     AlphaSignal,
     BarData,
     FillEvent,
+    OrderRequest,
+    OrderSide,
     OrderStatus,
+    OrderType,
     PortfolioState,
     TickData,
 )
@@ -74,14 +77,13 @@ class MultiQuantEngine:
 
         # Layer 2: Alpha Engine with Polars
         self.alpha_engine = AlphaEngine(on_signal=self._handle_alpha_signal)
-        self.alpha_engine.register_strategy(TrendVolatilityAlpha(warmup_period=20))
-        self.alpha_engine.register_strategy(BollingerMeanReversionAlpha(warmup_period=20))
+        self.alpha_engine.register_strategy(TrendVolatilityAlpha())
+        self.alpha_engine.register_strategy(BollingerMeanReversionAlpha())
 
         # Layer 1: Market Connectivity Feed
         self.feed = BinanceWebSocketFeed(
             symbols=settings.DEFAULT_SYMBOLS,
-            stream_type="trade",
-            on_tick=self._handle_market_tick,
+            stream_type="kline_5m",
             on_bar=self._handle_market_bar,
         )
 
@@ -94,6 +96,9 @@ class MultiQuantEngine:
             peak_equity=cap,
         )
 
+        self._entry_orders: dict[str, OrderRequest] = {}
+        self.win_count = 0
+        self.loss_count = 0
         self._running = False
 
     async def start(self) -> None:
@@ -127,37 +132,36 @@ class MultiQuantEngine:
         logger.info("MultiQuant shutdown completed cleanly.")
 
     async def _handle_market_tick(self, tick: TickData) -> None:
-        """Handle incoming market ticks from Layer 1."""
+        """Update metrics, cache and resting exits with the latest price."""
         # 1. Update Metrics
         self.metrics.record_tick(tick)
 
         # 2. Update Fast Cache
         await self.state_mgr.cache_market_tick(tick)
 
-        # 3. Feed into OMS to trigger resting Limit / Stop orders
-        fills = await self.oms.process_market_tick(tick)
-        for fill in fills:
-            await self._handle_fill_event(fill)
-
-        # 4. Synthesize rolling bars for Alpha Engine
-        bar = BarData(
-            symbol=tick.symbol,
-            timestamp=tick.timestamp,
-            open=tick.last_price,
-            high=tick.last_price,
-            low=tick.last_price,
-            close=tick.last_price,
-            volume=tick.volume,
-            timeframe="1s",
-        )
-        await self._handle_market_bar(bar)
+        # 3. Trigger resting stop loss / take profit orders (fills arrive via on_fill)
+        await self.oms.process_market_tick(tick)
 
     async def _handle_market_bar(self, bar: BarData) -> None:
-        """Feed completed candle bars into Layer 2 Alpha Engine."""
-        await self.alpha_engine.on_bar(bar)
+        """Every update checks exits; only a closed candle reaches the Alpha Engine."""
+        await self._handle_market_tick(
+            TickData(
+                symbol=bar.symbol,
+                bid_price=bar.close,
+                ask_price=bar.close,
+                last_price=bar.close,
+                volume=bar.volume,
+            )
+        )
+        if bar.is_closed:
+            await self.alpha_engine.on_bar(bar)
 
     async def _handle_alpha_signal(self, signal: AlphaSignal) -> None:
         """Route AlphaSignal from Layer 2 through Layer 3 Pre-Trade Risk Manager."""
+        position = self.oms.get_positions().get(signal.symbol)
+        if position is not None and position.is_open:
+            return  # One position per symbol; its stop loss / take profit handles the exit
+
         current_tick = await self.state_mgr.get_latest_tick(signal.symbol)
         if current_tick is None:
             return
@@ -175,37 +179,22 @@ class MultiQuantEngine:
             self.metrics.record_order(approved_order)
 
             # Submit order to Layer 4 OMS
+            self._entry_orders[approved_order.order_id] = approved_order
             await self.oms.submit_order(approved_order, current_price=current_tick.last_price)
 
     async def _handle_fill_event(self, fill: FillEvent) -> None:
         """Handle execution fill receipt from Layer 4 OMS."""
+        # Exits first, so a storage or webhook failure cannot leave a position unprotected
+        entry = self._entry_orders.pop(fill.order_id, None)
+        if entry is not None:
+            await self._place_exit_orders(entry, fill)
+        else:
+            self._cancel_exit_orders(fill.symbol)
+
         # Record fill to SQLite
         await self.state_mgr.record_fill(fill)
 
-        # Update Metrics & Alerts
         self.metrics.record_fill(fill)
-        pos_val = fill.filled_quantity * fill.filled_price
-        stop_dist = fill.filled_price * 0.015
-        tp_dist = stop_dist * 1.5
-
-        if fill.side.value.upper() == "BUY":
-            sl = fill.filled_price - stop_dist
-            tp = fill.filled_price + tp_dist
-        else:
-            sl = fill.filled_price + stop_dist
-            tp = fill.filled_price - tp_dist
-
-        await self.notifier.notify_trade_open(
-            symbol=fill.symbol,
-            side=fill.side.value,
-            entry_price=fill.filled_price,
-            quantity=fill.filled_quantity,
-            position_value=pos_val,
-            stop_loss=sl,
-            take_profit=tp,
-            strategy_name="TrendVolatilityAlpha",
-            fees=fill.fee,
-        )
 
         # Update Portfolio State
         realized_pnl = self.oms.tracker.total_realized_pnl
@@ -216,6 +205,76 @@ class MultiQuantEngine:
         # Persist snapshot
         await self.state_mgr.record_portfolio_snapshot(self.portfolio)
         self.metrics.record_portfolio(self.portfolio, realized_pnl=realized_pnl)
+
+        if entry is not None:
+            await self._report_entry(entry, fill)
+        else:
+            await self._report_exit(fill)
+
+    async def _place_exit_orders(self, entry: OrderRequest, fill: FillEvent) -> None:
+        """Place the stop loss and take profit that protect a new position."""
+        exit_side = OrderSide.SELL if fill.side == OrderSide.BUY else OrderSide.BUY
+        for order_type, suffix, limit, stop in (
+            (OrderType.STOP_LOSS, "sl", None, entry.stop_price),
+            (OrderType.LIMIT, "tp", entry.take_profit_price, None),
+        ):
+            await self.oms.submit_order(
+                OrderRequest(
+                    order_id=f"{entry.order_id}_{suffix}",
+                    symbol=fill.symbol,
+                    side=exit_side,
+                    order_type=order_type,
+                    quantity=fill.filled_quantity,
+                    price=limit,
+                    stop_price=stop,
+                ),
+                current_price=fill.filled_price,
+            )
+
+    def _cancel_exit_orders(self, symbol: str) -> None:
+        """Cancel the exit order that did not trigger."""
+        for order in self.oms.get_open_orders():
+            if order.symbol == symbol:
+                self.oms.cancel_order(order.order_id)
+
+    async def _report_entry(self, entry: OrderRequest, fill: FillEvent) -> None:
+        await self.notifier.notify_trade_open(
+            symbol=fill.symbol,
+            side=fill.side.value,
+            entry_price=fill.filled_price,
+            quantity=fill.filled_quantity,
+            position_value=fill.filled_quantity * fill.filled_price,
+            stop_loss=entry.stop_price,
+            take_profit=entry.take_profit_price,
+            strategy_name=(entry.client_tag or "").split("|")[0],
+            fees=fill.fee,
+        )
+
+    async def _report_exit(self, fill: FillEvent) -> None:
+        entry_price = self.oms.get_positions()[fill.symbol].entry_price
+        sign = 1 if fill.side == OrderSide.SELL else -1
+        trade_pnl = (fill.filled_price - entry_price) * fill.filled_quantity * sign - fill.fee
+        is_win = trade_pnl > 0
+        if is_win:
+            self.win_count += 1
+        else:
+            self.loss_count += 1
+        self.metrics.record_trade_outcome(is_win, self.win_count, self.loss_count)
+
+        await self.notifier.notify_trade_close(
+            symbol=fill.symbol,
+            closed_side="LONG" if sign == 1 else "SHORT",
+            entry_price=entry_price,
+            exit_price=fill.filled_price,
+            quantity=fill.filled_quantity,
+            realized_pnl=trade_pnl,
+            exit_reason="Stop Loss" if fill.order_id.endswith("_sl") else "Take Profit",
+            total_equity=self.portfolio.total_equity,
+            fees=fill.fee,
+            slippage=fill.slippage,
+            win_count=self.win_count,
+            loss_count=self.loss_count,
+        )
 
 
 async def main() -> None:

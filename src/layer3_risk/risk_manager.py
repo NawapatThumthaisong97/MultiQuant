@@ -124,6 +124,7 @@ class PreTradeRiskManager:
             quantity=adjusted_quantity,
             price=current_price,
             stop_price=sizing.stop_loss_price,
+            take_profit_price=sizing.take_profit_price,
             client_tag=f"{signal.strategy_name}|tp:{sizing.take_profit_price}",
         )
 
