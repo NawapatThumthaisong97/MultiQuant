@@ -34,6 +34,19 @@ dev = [
     "types-PyYAML>=6.0.12"
 ]
 
+# Scripts in research/ (not needed by the trading system or its tests)
+research = [
+    "pandas>=2.1",
+    "numpy>=1.26.0",
+    "scipy>=1.11",
+    "matplotlib>=3.8",
+    "scikit-learn>=1.4",
+    "lightgbm>=4.3",
+    "xgboost>=2.0",
+    "ta>=0.11",
+    "yfinance>=0.2.40",
+]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

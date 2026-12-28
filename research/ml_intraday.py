@@ -5,6 +5,16 @@ import yfinance as yf
 from lightgbm import LGBMClassifier
 from sklearn.metrics import classification_report, accuracy_score, precision_score
 
+import sys
+from pathlib import Path
+
+# Allow `python research/<script>.py` from the project root
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from research.features import fair_value_gaps, market_structure, purged_split
+
 def train_mtf_smc_lightgbm():
     print("กำลังดึงข้อมูล Bitcoin 1H ย้อนหลัง 720 วัน...")
     df = yf.download("BTC-USD", period="720d", interval="1h")
@@ -20,36 +30,39 @@ def train_mtf_smc_lightgbm():
     df['EMA_200'] = df['Close'].ewm(span=200, adjust=False).mean()
     df['Macro_Trend'] = np.where(df['Close'] > df['EMA_200'], 1, -1)
     
-    # 2. SMC Features (โครงสร้างระดับ 1H)
-    df['FVG_Bullish'] = np.where(df['Low'] > df['High'].shift(2), 1, 0)
-    df['FVG_Bearish'] = np.where(df['High'] < df['Low'].shift(2), 1, 0)
-    
-    df['Swing_High'] = np.where(df['High'] == df['High'].rolling(11, center=True).max(), 1, 0)
-    df['Swing_Low'] = np.where(df['Low'] == df['Low'].rolling(11, center=True).min(), 1, 0)
-    
-    df['Last_Resistance'] = df['High'].where(df['Swing_High'] == 1).ffill()
-    df['Last_Support'] = df['Low'].where(df['Swing_Low'] == 1).ffill()
-    
+    # 2. SMC Features (โครงสร้างระดับ 1H) จาก swing ที่ยืนยันแล้วเท่านั้น
+    # เดิมใช้ rolling(11, center=True) ซึ่งแอบดูอนาคต 5 ชั่วโมง ทำให้ precision สูงเกินจริง
+    gaps = fair_value_gaps(df['High'], df['Low'])
+    df['FVG_Bullish'] = gaps['fvg_bullish'].astype(int)
+    df['FVG_Bearish'] = gaps['fvg_bearish'].astype(int)
+
+    structure = market_structure(df['High'], df['Low'], df['Close'], window=5)
+    df['Last_Resistance'] = structure['last_resistance']
+    df['Last_Support'] = structure['last_support']
+
     # 3. Confluence Indicator (การผสานพลัง)
     # บอก AI ว่าตอนนี้เกิด BOS ຂาขึ้น "ในขณะที่" เทรนด์หลักก็เป็นขาขึ้นด้วยหรือไม่
-    df['BOS_Up'] = np.where((df['Close'] > df['Last_Resistance']) & (df['Close'].shift(1) <= df['Last_Resistance']), 1, 0)
-    df['BOS_Down'] = np.where((df['Close'] < df['Last_Support']) & (df['Close'].shift(1) >= df['Last_Support']), 1, 0)
+    df['BOS_Up'] = structure['bos_up'].astype(int)
+    df['BOS_Down'] = structure['bos_down'].astype(int)
     
     df['Strong_Buy_Signal'] = np.where((df['BOS_Up'] == 1) & (df['Macro_Trend'] == 1), 1, 0)
     df['Trap_Buy_Signal'] = np.where((df['BOS_Up'] == 1) & (df['Macro_Trend'] == -1), 1, 0)
 
     # 4. Target (คงเป้าหมายเดิม 0.3% ใน 3 ชั่วโมง)
-    df['Forward_3H_Return'] = df['Close'].shift(-3) / df['Close'] - 1
+    horizon = 3
+    df['Forward_3H_Return'] = df['Close'].shift(-horizon) / df['Close'] - 1
     df['Target'] = np.where(df['Forward_3H_Return'] > 0.003, 1, 0)
 
-    df = df.dropna()
+    # แถวที่ยังไม่มีแนวรับ/ต้าน หรือยังไม่รู้ผลอีก 3 ชั่วโมงข้างหน้า ใช้เทรนไม่ได้
+    df = df.dropna(subset=['Last_Resistance', 'Last_Support', 'Forward_3H_Return'])
 
-    # 5. Time-Series Split 80/20
+    # 5. Time-Series Split 80/20 เว้นช่องว่าง 3 แท่ง
+    # label ของ 3 แถวสุดท้ายของชุด train ใช้ราคาในช่วง test จึงตัดทิ้ง
     features = ['Macro_Trend', 'FVG_Bullish', 'FVG_Bearish', 'BOS_Up', 'BOS_Down', 'Strong_Buy_Signal', 'Trap_Buy_Signal']
-    split_index = int(len(df) * 0.8)
-    
-    X_train, y_train = df[features].iloc[:split_index], df['Target'].iloc[:split_index]
-    X_test, y_test = df[features].iloc[split_index:], df['Target'].iloc[split_index:]
+    train_rows, test_rows = purged_split(len(df), train_frac=0.8, horizon=horizon)
+
+    X_train, y_train = df[features].iloc[train_rows], df['Target'].iloc[train_rows]
+    X_test, y_test = df[features].iloc[test_rows], df['Target'].iloc[test_rows]
 
     print("กำลังเทรนโมเดล LightGBM (MTF SMC Mode)...")
     model = LGBMClassifier(

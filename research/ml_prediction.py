@@ -6,6 +6,16 @@ from ta.trend import ADXIndicator, MACD
 from ta.volatility import AverageTrueRange
 from sklearn.metrics import accuracy_score, precision_score, classification_report
 
+import sys
+from pathlib import Path
+
+# Allow `python research/<script>.py` from the project root
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from research.features import purged_split
+
 def train_sniper_xgboost():
     # 1. โหลดข้อมูล (คงชุดข้อมูลเดิมไว้)
     file_path = "data/processed/btc_2y_cleaned.csv"
@@ -36,7 +46,8 @@ def train_sniper_xgboost():
 
     # 3. Dynamic Target Engineering (เป้าหมายแบบยืดหยุ่น)
     # ระยะหวังผล 3 วันข้างหน้า
-    df['Forward_3D_Return'] = df['Close'].shift(-3) / df['Close'] - 1
+    horizon = 3
+    df['Forward_3D_Return'] = df['Close'].shift(-horizon) / df['Close'] - 1
     
     # เกณฑ์ (Threshold) จะไม่คงที่ แต่จะเท่ากับ 1.5 เท่าของ ATR ปัจจุบัน
     # ถ้าระยะนั้นตลาดผันผวนต่ำ เป้าหมายอาจจะแค่ +1% ถ้าระยะนั้นตลาดสวิงแรง เป้าหมายอาจจะต้องถึง +4%
@@ -51,9 +62,10 @@ def train_sniper_xgboost():
     # 4. แบ่งข้อมูล (Time-Series Split 80/20)
     features = ['MACD_Line', 'MACD_Diff', 'ADX', 'ATR_Pct', 'Price_Action_Spike']
     
-    split_index = int(len(df) * 0.8)
-    X_train, y_train = df[features].iloc[:split_index], df['Target'].iloc[:split_index]
-    X_test, y_test = df[features].iloc[split_index:], df['Target'].iloc[split_index:]
+    # เว้นช่องว่าง 3 วัน: label ของ 3 วันสุดท้ายในชุด train ใช้ราคาในช่วง test
+    train_rows, test_rows = purged_split(len(df), train_frac=0.8, horizon=horizon)
+    X_train, y_train = df[features].iloc[train_rows], df['Target'].iloc[train_rows]
+    X_test, y_test = df[features].iloc[test_rows], df['Target'].iloc[test_rows]
 
     # 5. เทรนโมเดล XGBoost (จูนสไตล์ Sniper เน้นชัวร์)
     # เพิ่ม scale_pos_weight หากต้องการปรับสมดุล หรือปรับ max_depth ให้ตื้นลงเพื่อกันจำข้อมูลหลอก
