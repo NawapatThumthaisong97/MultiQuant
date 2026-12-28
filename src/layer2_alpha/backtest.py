@@ -22,15 +22,7 @@ from typing import Any
 import numpy as np
 import polars as pl
 
-from src.layer2_alpha.indicators import (
-    compute_adx,
-    compute_atr,
-    compute_bollinger_bands,
-    compute_donchian_channels,
-    compute_ema,
-    compute_microstructure_flow,
-    compute_rsi,
-)
+from src.layer2_alpha.presets import DEFAULT_PARAMS, PresetParams, compute_preset_signals
 
 logger = logging.getLogger("multiquant.backtest")
 
@@ -370,116 +362,14 @@ class BacktestEngine:
 
         return res
 
-    def prepare_5m_preset_signals(self, df: pl.DataFrame) -> pl.DataFrame:
+    def prepare_5m_preset_signals(
+        self, df: pl.DataFrame, params: PresetParams = DEFAULT_PARAMS
+    ) -> pl.DataFrame:
         """
-        Computes vectorized orthogonal indicators and signal columns for all 6 Presets
-        specifically calibrated for 5-minute BTCUSDT bars.
+        Indicator and signal columns for all 6 presets on 5-minute bars.
+        The rules live in `src.layer2_alpha.presets`, shared with the live strategy.
         """
-        res = compute_atr(df, 14)
-        res = compute_ema(res, 9)
-        res = compute_ema(res, 12, out_col="ema_1h")
-        res = compute_ema(res, 21)
-        res = compute_ema(res, 50)
-        res = compute_ema(res, 144, out_col="ema_12h")
-        res = compute_ema(res, 200)
-        res = compute_ema(res, 576)  # 48-hour Macro Institutional Trend
-        res = compute_bollinger_bands(res, 20, 2.0)
-        res = compute_rsi(res, 14)
-        res = compute_adx(res, 14)
-        res = compute_donchian_channels(res, 96)  # 8-hour Structural Range
-        res = compute_microstructure_flow(res, 24)
-
-        res = res.with_columns(
-            [
-                pl.col("atr_14").rolling_mean(window_size=96, min_samples=1).alias("atr_base"),
-                pl.col("bb_bandwidth")
-                .rolling_mean(window_size=96, min_samples=1)
-                .alias("bb_bw_mean"),
-                pl.col("bb_bandwidth")
-                .rolling_min(window_size=12, min_samples=1)
-                .alias("bb_bw_min12"),
-                pl.col("volume_delta").rolling_sum(window_size=12, min_samples=1).alias("cvd_1h"),
-            ]
-        )
-
-        vol_ok = pl.col("atr_14") <= (pl.col("atr_base") * 2.2)
-        squeeze_ok = pl.col("bb_bw_min12") < (pl.col("bb_bw_mean") * 0.85)
-
-        # Preset 1: Baseline Retail 5m EMA 9/21 Crossover (Unfiltered)
-        p1_l = (pl.col("ema_9") > pl.col("ema_21")) & (
-            pl.col("ema_9").shift(1) <= pl.col("ema_21").shift(1)
-        )
-        p1_s = (pl.col("ema_9") < pl.col("ema_21")) & (
-            pl.col("ema_9").shift(1) >= pl.col("ema_21").shift(1)
-        )
-
-        # Preset 2: Minimalist 3-Pillar Structure (EMA 576 Macro + Donchian 96 + Orderflow)
-        p2_l = (
-            (pl.col("close") > pl.col("donchian_high_96"))
-            & (pl.col("close") > pl.col("ema_576"))
-            & (pl.col("rvol") >= 2.0)
-            & (pl.col("taker_buy_ratio") >= 0.58)
-            & vol_ok
-        )
-        p2_s = (
-            (pl.col("close") < pl.col("donchian_low_96"))
-            & (pl.col("close") < pl.col("ema_576"))
-            & (pl.col("rvol") >= 2.0)
-            & (pl.col("taker_buy_ratio") <= 0.42)
-            & vol_ok
-        )
-
-        # Preset 3: Volatility Squeeze Breakout
-        p3_l = squeeze_ok & p2_l & (pl.col("close") > pl.col("bb_upper"))
-        p3_s = squeeze_ok & p2_s & (pl.col("close") < pl.col("bb_lower"))
-
-        # Preset 4: Squeeze + ADX Trend Strength Regime (ADX >= 20)
-        p4_l = p3_l & (pl.col("adx_14") >= 20.0)
-        p4_s = p3_s & (pl.col("adx_14") >= 20.0)
-
-        # Preset 5: Institutional Orderflow & Stationary 1h CVD Elite
-        p5_l = p4_l & (pl.col("cvd_1h") > 0) & (pl.col("plus_di_14") > pl.col("minus_di_14"))
-        p5_s = p4_s & (pl.col("cvd_1h") < 0) & (pl.col("minus_di_14") > pl.col("plus_di_14"))
-
-        # Preset 6: MTF Volatility Squeeze Champion (P3 + 1h/12h Fractal EMA Alignment)
-        p6_l = p3_l & (pl.col("ema_1h") > pl.col("ema_12h"))
-        p6_s = p3_s & (pl.col("ema_1h") < pl.col("ema_12h"))
-
-        return res.with_columns(
-            [
-                pl.when(p1_l).then(1).when(p1_s).then(-1).otherwise(0).alias("P1_RETAIL_EMA_5M"),
-                pl.when(p2_l)
-                .then(1)
-                .when(p2_s)
-                .then(-1)
-                .otherwise(0)
-                .alias("P2_MINIMALIST_3PILLAR"),
-                pl.when(p3_l)
-                .then(1)
-                .when(p3_s)
-                .then(-1)
-                .otherwise(0)
-                .alias("P3_VOLATILITY_SQUEEZE"),
-                pl.when(p4_l)
-                .then(1)
-                .when(p4_s)
-                .then(-1)
-                .otherwise(0)
-                .alias("P4_SQUEEZE_ADX_REGIME"),
-                pl.when(p5_l)
-                .then(1)
-                .when(p5_s)
-                .then(-1)
-                .otherwise(0)
-                .alias("P5_INSTITUTIONAL_ELITE"),
-                pl.when(p6_l)
-                .then(1)
-                .when(p6_s)
-                .then(-1)
-                .otherwise(0)
-                .alias("P6_MTF_SQUEEZE_CHAMPION"),
-            ]
-        )
+        return compute_preset_signals(df, params)
 
     def run_5m_preset(
         self,
