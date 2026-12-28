@@ -25,10 +25,11 @@ PAGE = 1000
 
 
 def _get(path: str, **params: Any) -> Any:
+    # Always the fixed https FUTURES_REST host, so B310 (file:// or custom schemes) cannot apply.
     url = f"{FUTURES_REST}{path}?{urllib.parse.urlencode(params)}"
     for attempt in range(4):
         try:
-            with urllib.request.urlopen(url, timeout=10) as res:
+            with urllib.request.urlopen(url, timeout=10) as res:  # nosec B310
                 return json.load(res)
         except (OSError, ValueError):
             if attempt == 3:
