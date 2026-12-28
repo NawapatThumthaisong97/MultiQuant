@@ -75,6 +75,7 @@ async def test_stop_hit_while_offline_is_applied_on_restart(tmp_path, monkeypatc
     history = [candle(0, 100.0), candle(1, 100.0), candle(2, 100.0, low=97.0), candle(3, 101.0)]
     monkeypatch.setattr(runner, "server_time_ms", lambda: T0_MS + 4 * BAR_MS + 1000)
     monkeypatch.setattr(runner, "fetch_klines", lambda s, a, b: history)
+    monkeypatch.setattr(runner, "fetch_funding", lambda s, a, b: [])
 
     await app._preload("BTCUSDT")
 

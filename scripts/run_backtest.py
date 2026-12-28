@@ -61,7 +61,7 @@ def fetch_comprehensive_binance_data(
         f"&interval={interval}&limit={min(total_candles, 1000)}"
     )
     req = urllib.request.Request(kline_url, headers={"User-Agent": "MultiQuant/1.0"})
-    with urllib.request.urlopen(req, timeout=15) as res:
+    with urllib.request.urlopen(req, timeout=15) as res:  # nosec B310
         raw_klines = json.loads(res.read().decode("utf-8"))
 
     oi_url = (
@@ -71,7 +71,7 @@ def fetch_comprehensive_binance_data(
     oi_map: dict[int, float] = {}
     try:
         req_oi = urllib.request.Request(oi_url, headers={"User-Agent": "MultiQuant/1.0"})
-        with urllib.request.urlopen(req_oi, timeout=15) as res_oi:
+        with urllib.request.urlopen(req_oi, timeout=15) as res_oi:  # nosec B310
             raw_oi = json.loads(res_oi.read().decode("utf-8"))
             for item in raw_oi:
                 ts_key = int(item["timestamp"]) // (3600 * 1000) * (3600 * 1000)
@@ -83,7 +83,7 @@ def fetch_comprehensive_binance_data(
     funding_map: dict[int, float] = {}
     try:
         req_f = urllib.request.Request(funding_url, headers={"User-Agent": "MultiQuant/1.0"})
-        with urllib.request.urlopen(req_f, timeout=15) as res_f:
+        with urllib.request.urlopen(req_f, timeout=15) as res_f:  # nosec B310
             raw_f = json.loads(res_f.read().decode("utf-8"))
             for item in raw_f:
                 ts_key = int(item["fundingTime"]) // (3600 * 1000) * (3600 * 1000)

@@ -22,12 +22,22 @@ data "aws_ami" "ubuntu_24_04" {
 
 # 2. Virtual Private Cloud (VPC)
 resource "aws_vpc" "main" {
+  #checkov:skip=CKV2_AWS_11:Flow logs cost extra (CloudWatch or S3); left out for a single-instance bot
   cidr_block           = "10.0.0.0/16"
   enable_dns_hostnames = true
   enable_dns_support   = true
 
   tags = {
     Name = "${var.project_name}-vpc-${var.environment}"
+  }
+}
+
+# 2b. Lock down the VPC's default security group (no rules = no traffic)
+resource "aws_default_security_group" "default" {
+  vpc_id = aws_vpc.main.id
+
+  tags = {
+    Name = "${var.project_name}-default-sg-locked-${var.environment}"
   }
 }
 
@@ -89,12 +99,29 @@ resource "aws_security_group" "bot_sg" {
     }
   }
 
-  # Outbound egress: Allows communication to Binance WebSocket/REST API, Discord, and package updates
+  # Outbound egress limited to what the bot uses. DNS and NTP go to the Amazon
+  # resolver and time service, which security groups do not filter.
   egress {
-    description = "Allow all outbound traffic"
-    from_port   = 0
-    to_port     = 0
-    protocol    = "-1"
+    description = "HTTPS: Binance REST/WebSocket, Discord, AWS APIs, Docker and PyPI"
+    from_port   = 443
+    to_port     = 443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "Binance spot WebSocket stream (stream.binance.com:9443)"
+    from_port   = 9443
+    to_port     = 9443
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  egress {
+    description = "HTTP: Ubuntu apt mirrors"
+    from_port   = 80
+    to_port     = 80
+    protocol    = "tcp"
     cidr_blocks = ["0.0.0.0/0"]
   }
 
@@ -116,12 +143,14 @@ resource "aws_eip" "bot_eip" {
 
 # 8. EC2 Trading Bot Instance
 resource "aws_instance" "trading_bot" {
+  #checkov:skip=CKV_AWS_126:Detailed monitoring is billed per instance; basic 5-minute metrics are enough here
   ami                  = data.aws_ami.ubuntu_24_04.id
   instance_type        = var.instance_type
   subnet_id            = aws_subnet.public.id
   iam_instance_profile = aws_iam_instance_profile.bot_profile.name
 
   vpc_security_group_ids = [aws_security_group.bot_sg.id]
+  ebs_optimized          = true
 
   # Cloud-Init Bootstrap Script
   user_data = file("${path.module}/scripts/user_data.sh")

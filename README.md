@@ -1,13 +1,12 @@
 # MultiQuant: Institutional-Grade Quantitative Trading Framework
 
 <p align="center">
-  <a href="https://github.com/Xplosion97/MultiQuant/actions/workflows/ci.yml">
-    <img src="https://github.com/Xplosion97/MultiQuant/actions/workflows/ci.yml/badge.svg" alt="CI Pipeline Status" />
+  <a href="https://github.com/NawapatThumthaisong97/MultiQuant/actions/workflows/ci.yml">
+    <img src="https://github.com/NawapatThumthaisong97/MultiQuant/actions/workflows/ci.yml/badge.svg" alt="CI Pipeline Status" />
   </a>
   <img src="https://img.shields.io/badge/python-3.11%20%7C%203.12-3776AB.svg?logo=python&logoColor=white" alt="Python 3.11 | 3.12" />
   <img src="https://img.shields.io/badge/code%20style-ruff-000000.svg?logo=ruff&logoColor=white" alt="Code Style: Ruff" />
   <img src="https://img.shields.io/badge/type%20checked-mypy-blue.svg?logo=python&logoColor=white" alt="Type Checked: MyPy" />
-  <img src="https://img.shields.io/badge/tests-63%2F63%20passed-success.svg?logo=pytest&logoColor=white" alt="Tests 100% Passed" />
   <img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" />
 </p>
 
@@ -158,7 +157,7 @@ python scripts/run_backtest.py --mode 3tier
 
 ### 1. Clone & Install
 ```bash
-git clone https://github.com/Xplosion97/MultiQuant.git
+git clone https://github.com/NawapatThumthaisong97/MultiQuant.git
 cd MultiQuant
 
 # Create and activate Python virtual environment
@@ -176,13 +175,13 @@ pip install -e .
 # Copy example configuration
 cp .env.example .env
 ```
-*(Optionally add your Discord Webhook URL inside `.env` to receive real-time execution alerts)*
+*Set `GRAFANA_ADMIN_PASSWORD` in `.env` before starting Docker (Compose refuses to start Grafana without it). Optionally add your Discord Webhook URL to receive real-time execution alerts.*
 
 ### 3. Start Infrastructure Stack (Docker)
 ```bash
 docker compose up -d
 ```
-This spins up:
+This spins up, listening on `127.0.0.1` only:
 - **Redis 7** on port `6379`
 - **Prometheus** on port `9090` (configured to scrape MultiQuant at `:8000/metrics`)
 - **Grafana** on port `3000` (pre-configured with the MultiQuant Dashboard)
@@ -196,7 +195,7 @@ powershell -ExecutionPolicy Bypass -File scripts\start_paper.ps1 XAUUSDT 8001
 # Compare the run with a backtest over the same candles
 python scripts/compare_paper.py BTCUSDT
 ```
-View the live dashboard at: **[http://localhost:3000](http://localhost:3000)** *(User: `admin` / Password: `admin`)*
+View the live dashboard at: **[http://localhost:3000](http://localhost:3000)** *(User: `admin`, password: the `GRAFANA_ADMIN_PASSWORD` you set in `.env`)*
 
 ---
 
@@ -214,6 +213,28 @@ ruff format --check .
 
 # 3. Run MyPy static type checker
 mypy src --ignore-missing-imports
+```
+
+### Security checks (run in CI on every push and pull request)
+
+| Check | Tool | What it covers |
+| :--- | :--- | :--- |
+| Secrets | gitleaks | Full git history |
+| Dependency CVEs | pip-audit | Pinned versions in `requirements.lock` |
+| Python SAST | bandit | `src/`, `scripts/`, `config/` (medium severity and above) |
+| IaC misconfiguration | checkov | `terraform/` |
+| Updates | Dependabot | pip, GitHub Actions, Docker Compose images (weekly) |
+
+```bash
+pip-audit --disable-pip --require-hashes -r requirements.lock
+bandit -r src scripts config main.py -ll -ii
+checkov -d terraform --quiet --compact
+```
+
+`requirements.lock` pins every package, with hashes, for Python 3.11 and 3.12. Regenerate it after changing dependencies:
+
+```bash
+uv pip compile pyproject.toml --extra dev --universal --python-version 3.11 --generate-hashes -o requirements.lock
 ```
 
 ---
@@ -242,10 +263,12 @@ MultiQuant/
 │   ├── layer4_oms/                # Order state machine, slippage simulator, & position tracker
 │   ├── layer5_state/              # SQLite WAL mode & Redis cache with memory fallback
 │   └── layer6_monitoring/         # Discord notifier, Prometheus exporter, & Grafana dashboard
-├── tests/                         # Full test suite (63 tests)
+├── tests/                         # Full test suite
 ├── docker-compose.yml             # Orchestration for Redis, Prometheus, and Grafana
 ├── pyproject.toml                 # Ruff, MyPy, and Pytest configuration
 ├── requirements.txt               # Production and development dependencies
+├── requirements.lock              # Fully pinned versions used by CI and pip-audit
+├── LICENSE                        # MIT License
 └── README.md                      # Project landing page
 ```
 
