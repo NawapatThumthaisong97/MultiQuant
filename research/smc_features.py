@@ -2,25 +2,41 @@ import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 import os
+import sys
+from pathlib import Path
+
+# Allow `python research/<script>.py` from the project root
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from research.features import (
+    confirmed_swing_highs,
+    confirmed_swing_lows,
+    fair_value_gaps,
+    market_structure,
+)
 
 def calculate_fvg(df):
-    """ตรวจหา Fair Value Gap (FVG) / ช่องว่างราคารายใหญ่"""
-    df['FVG_Bullish'] = np.where(df['Low'] > df['High'].shift(2), 1, 0)
-    df['FVG_Bearish'] = np.where(df['High'] < df['Low'].shift(2), 1, 0)
+    """ตรวจหา Fair Value Gap (FVG) / ช่องว่างราคารายใหญ่ (ใช้แท่ง t-2 ถึง t เท่านั้น)"""
+    gaps = fair_value_gaps(df['High'], df['Low'])
+    df['FVG_Bullish'] = gaps['fvg_bullish'].astype(int)
+    df['FVG_Bearish'] = gaps['fvg_bearish'].astype(int)
     return df
 
 def calculate_swing_fractals(df, window=5):
-    """หาจุด Swing High / Low เพื่อสร้างแนวรับ-แนวต้าน"""
-    df['Rolling_Max'] = df['High'].rolling(window=window*2+1, center=True).max()
-    df['Swing_High'] = np.where(df['High'] == df['Rolling_Max'], 1, 0)
-    
-    df['Rolling_Min'] = df['Low'].rolling(window=window*2+1, center=True).min()
-    df['Swing_Low'] = np.where(df['Low'] == df['Rolling_Min'], 1, 0)
-    
-    df['Last_Resistance'] = df['High'].where(df['Swing_High'] == 1).ffill()
-    df['Last_Support'] = df['Low'].where(df['Swing_Low'] == 1).ffill()
-    
-    df.drop(['Rolling_Max', 'Rolling_Min'], axis=1, inplace=True)
+    """หาแนวรับ-แนวต้านจาก Swing High / Low ที่ยืนยันแล้ว
+
+    Swing ที่แท่ง t-window จะรู้ได้ก็ต่อเมื่อแท่ง t ปิดแล้ว
+    (เดิมใช้ rolling(center=True) ซึ่งแอบดูแท่งอนาคต window แท่ง)
+    """
+    df['Swing_High'] = confirmed_swing_highs(df['High'], window).astype(int)
+    df['Swing_Low'] = confirmed_swing_lows(df['Low'], window).astype(int)
+    structure = market_structure(df['High'], df['Low'], df['Close'], window)
+    df['Last_Resistance'] = structure['last_resistance']
+    df['Last_Support'] = structure['last_support']
+    df['Break_Resistance'] = structure['bos_up'].astype(int)
+    df['Break_Support'] = structure['bos_down'].astype(int)
     return df
 
 def calculate_volume_profile_poc(df, bins=50):
@@ -48,9 +64,6 @@ def extract_and_report_smc():
         print("ไม่พบไฟล์ข้อมูล กรุณารัน data_analysis.py เพื่อสร้างข้อมูลก่อนครับ")
         return
 
-    # จำลอง Volume หากข้อมูลต้นทางไม่มี
-    if 'Volume' not in df.columns:
-        df['Volume'] = np.random.randint(100, 1000, size=len(df))
     if 'High' not in df.columns or 'Low' not in df.columns:
         print("ข้อมูลไม่มี High/Low ไม่สามารถคำนวณ SMC ได้ครับ")
         return
@@ -58,11 +71,8 @@ def extract_and_report_smc():
     # 2. คำนวณฟีเจอร์ SMC
     df = calculate_fvg(df)
     df = calculate_swing_fractals(df, window=5)
-    poc_price = calculate_volume_profile_poc(df)
-
-    # คำนวณ Break of Structure (BOS)
-    df['Break_Resistance'] = np.where((df['Close'] > df['Last_Resistance']) & (df['Close'].shift(1) <= df['Last_Resistance']), 1, 0)
-    df['Break_Support'] = np.where((df['Close'] < df['Last_Support']) & (df['Close'].shift(1) >= df['Last_Support']), 1, 0)
+    # ไม่สุ่ม Volume แทนข้อมูลจริงอีกต่อไป: ถ้าไม่มี Volume ก็ไม่คำนวณ POC
+    poc_price = calculate_volume_profile_poc(df) if 'Volume' in df.columns else None
 
     # 3. สรุปผลลัพธ์ (พ่นข้อมูลออกมาตามรีเควสต์)
     bullish_fvg_count = df['FVG_Bullish'].sum()
@@ -81,7 +91,10 @@ def extract_and_report_smc():
     print(f"   - พบ Bearish FVG (แรงขายกระชากทิ้งช่องว่าง): {bearish_fvg_count} จุด")
     
     print(f"\n🔹 2. Volume Profile (พฤติกรรมสะสมวอลุ่ม):")
-    print(f"   - Point of Control (POC): ราคาประมาณ ${poc_price:,.2f}")
+    if poc_price is None:
+        print("   - ไม่มีคอลัมน์ Volume จึงไม่คำนวณ POC")
+    else:
+        print(f"   - Point of Control (POC): ราคาประมาณ ${poc_price:,.2f}")
     print(f"     (นี่คือโซนราคาที่มีคนติดดอย หรือรอซื้อมากที่สุด ถือเป็นแม่เหล็กดึงดูดราคา)")
 
     print(f"\n🔹 3. Market Structure (โครงสร้างตลาด):")
@@ -102,7 +115,8 @@ def extract_and_report_smc():
     fvg_b = recent_df[recent_df['FVG_Bullish'] == 1]
     ax.scatter(fvg_b.index, fvg_b['Low'], marker='^', color='green', s=100, label='Bullish FVG')
     
-    ax.axhline(y=poc_price, color='purple', linestyle='--', linewidth=2, label=f'POC ({poc_price:,.0f})')
+    if poc_price is not None:
+        ax.axhline(y=poc_price, color='purple', linestyle='--', linewidth=2, label=f'POC ({poc_price:,.0f})')
     
     ax.set_title('SMC & Market Structure (Last 100 Days)')
     ax.legend()
