@@ -92,8 +92,10 @@ def fetch_comprehensive_binance_data(
         logger.warning("Could not fetch Binance Funding Rate history: %s", e)
 
     rows = []
-    last_known_oi = 85000.0
-    last_known_funding = 0.0001
+    # Until Binance reports a value the field stays unknown (None), and the
+    # OI and funding filters reject those candles instead of using made-up numbers.
+    last_known_oi: float | None = None
+    last_known_funding: float | None = None
 
     for k in raw_klines:
         raw_ts = int(k[0])
@@ -105,7 +107,9 @@ def fetch_comprehensive_binance_data(
 
         rows.append(
             {
-                "timestamp": datetime.fromtimestamp(raw_ts / 1000.0),
+                "timestamp": datetime.fromtimestamp(raw_ts / 1000.0, timezone.utc).replace(
+                    tzinfo=None
+                ),
                 "open": float(k[1]),
                 "high": float(k[2]),
                 "low": float(k[3]),
@@ -117,7 +121,7 @@ def fetch_comprehensive_binance_data(
             }
         )
 
-    return pl.DataFrame(rows)
+    return pl.DataFrame(rows, infer_schema_length=None)
 
 
 def print_5m_presets_table(

@@ -152,6 +152,18 @@ python scripts/run_backtest.py --symbol XAUUSDT
 python scripts/run_backtest.py --mode 3tier
 ```
 
+### Walk-forward test (out-of-sample)
+
+The table above uses one fixed parameter set chosen after looking at the data. `scripts/walk_forward.py` removes that bias: for each year it picks the best of 36 parameter sets on the previous year only, then runs that set unchanged on the year itself, next to the published P6 values.
+
+```bash
+python scripts/walk_forward.py --symbol BTCUSDT --years 2023 2024 2025 2026
+```
+
+It prints each test year, the compounded out-of-sample return and the mean trade in R (net PnL divided by the planned loss at the stop) with a 95% bootstrap interval. An edge needs the whole interval above 0R. The JSON report in `data/walk_forward/` records a SHA-256 of every candle file it used.
+
+Backtest fills: a stop that a candle opens beyond fills at that candle's open, as in paper trading, and each trade's PnL includes both entry and exit fees.
+
 ---
 
 ## 🚀 Quickstart

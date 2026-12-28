@@ -99,6 +99,7 @@ class BacktestEngine:
         entry_price = 0.0
         stop_loss_price = 0.0
         take_profit_price = 0.0
+        entry_fee = 0.0
 
         total_fees = 0.0
         total_slippage = 0.0
@@ -152,7 +153,7 @@ class BacktestEngine:
                     exit_price = stop_loss_price if hit_sl else take_profit_price
                     actual_exit = exit_price * (1.0 - self.slippage_fraction)
                     fee = (actual_exit * position_qty) * self.taker_fee_pct
-                    pnl = (actual_exit - entry_price) * position_qty - fee
+                    pnl = (actual_exit - entry_price) * position_qty - fee - entry_fee
                     total_fees += fee
                     total_slippage += abs(exit_price - actual_exit) * position_qty
 
@@ -177,11 +178,11 @@ class BacktestEngine:
                     exit_price = stop_loss_price if hit_sl else take_profit_price
                     actual_exit = exit_price * (1.0 + self.slippage_fraction)
                     fee = (actual_exit * position_qty) * self.taker_fee_pct
-                    pnl = (entry_price - actual_exit) * position_qty - fee
+                    pnl = (entry_price - actual_exit) * position_qty - fee - entry_fee
                     total_fees += fee
                     total_slippage += abs(actual_exit - exit_price) * position_qty
 
-                    cash += pnl
+                    cash += pnl + entry_fee  # The entry fee already left cash at entry
                     trades.append(
                         {
                             "exit_time": curr_time,
@@ -257,6 +258,7 @@ class BacktestEngine:
                         position_side = signal_dir
                         position_qty = qty
                         entry_price = actual_entry
+                        entry_fee = fee
 
                         if signal_dir == 1:
                             stop_loss_price = actual_entry - stop_dist
@@ -343,8 +345,13 @@ class BacktestEngine:
                 [pl.col("open_interest").rolling_mean(window_size=14).alias("oi_ma")]
             )
             # Healthy trend requires institutional capital commitment (OI >= average)
+            # Unknown open interest (null) never confirms a trade
             res = res.with_columns(
-                [(pl.col("open_interest") >= (pl.col("oi_ma") * 0.95)).alias("oi_expansion_ok")]
+                [
+                    (pl.col("open_interest") >= (pl.col("oi_ma") * 0.95))
+                    .fill_null(False)
+                    .alias("oi_expansion_ok")
+                ]
             )
         else:
             res = res.with_columns([pl.lit(True).alias("oi_expansion_ok")])
@@ -355,7 +362,7 @@ class BacktestEngine:
         if "funding_rate" in res.columns:
             # Dangerous if funding rate exceeds 0.05% (5 bps per 8h = extreme leverage crowd)
             res = res.with_columns(
-                [(pl.col("funding_rate").abs() <= 0.0005).alias("funding_safe_ok")]
+                [(pl.col("funding_rate").abs() <= 0.0005).fill_null(False).alias("funding_safe_ok")]
             )
         else:
             res = res.with_columns([pl.lit(True).alias("funding_safe_ok")])
@@ -384,8 +391,14 @@ class BacktestEngine:
         """
         Fast NumPy-accelerated event-driven execution loop for 5-minute presets over 89,000+ bars.
         Optional column `funding_per_unit`: funding a long of 1 unit pays as that bar opens.
+        Optional column `open`: a stop the bar opens beyond fills at the open (gap risk).
+        Each trade records `risk_usd`, the loss at the planned stop, for R-multiples.
         """
         closes = df_prepared["close"].to_numpy()
+        # A bar that opens beyond the stop fills at its open, not at the stop
+        opens = df_prepared["open"].to_numpy() if "open" in df_prepared.columns else closes.copy()
+        if "open" not in df_prepared.columns:
+            opens[1:] = closes[:-1]
         highs = df_prepared["high"].to_numpy()
         lows = df_prepared["low"].to_numpy()
         atrs = df_prepared["atr_14"].to_numpy()
@@ -402,6 +415,7 @@ class BacktestEngine:
         last_exit_i = -999999
         entry_i = 0
         entry_fee = 0.0
+        entry_risk = 0.0
         paid_funding = 0.0
         funding = (
             df_prepared["funding_per_unit"].to_numpy()
@@ -426,9 +440,11 @@ class BacktestEngine:
                 cash -= cost
                 paid_funding += cost
 
+            open_p = float(opens[i])
+
             if pos_side == 1:
                 if low_p <= sl_p or high_p >= tp_p:
-                    ex = sl_p if low_p <= sl_p else tp_p
+                    ex = min(sl_p, open_p) if low_p <= sl_p else tp_p
                     act_ex = ex * (1.0 - self.slippage_fraction)
                     fee = act_ex * pos_qty * self.taker_fee_pct
                     pnl = (act_ex - entry_p) * pos_qty - fee - entry_fee - paid_funding
@@ -444,6 +460,7 @@ class BacktestEngine:
                             "exit_price": act_ex,
                             "quantity": pos_qty,
                             "pnl": pnl,
+                            "risk_usd": entry_risk,
                             "reason": "SL" if low_p <= sl_p else "TP",
                             "is_win": pnl > 0,
                         }
@@ -453,7 +470,7 @@ class BacktestEngine:
                     last_exit_i = i
             elif pos_side == -1:
                 if high_p >= sl_p or low_p <= tp_p:
-                    ex = sl_p if high_p >= sl_p else tp_p
+                    ex = max(sl_p, open_p) if high_p >= sl_p else tp_p
                     act_ex = ex * (1.0 + self.slippage_fraction)
                     fee = act_ex * pos_qty * self.taker_fee_pct
                     pnl = (entry_p - act_ex) * pos_qty - fee - entry_fee - paid_funding
@@ -469,6 +486,7 @@ class BacktestEngine:
                             "exit_price": act_ex,
                             "quantity": pos_qty,
                             "pnl": pnl,
+                            "risk_usd": entry_risk,
                             "reason": "SL" if high_p >= sl_p else "TP",
                             "is_win": pnl > 0,
                         }
@@ -505,6 +523,7 @@ class BacktestEngine:
                     pos_qty = qty
                     entry_p = act_en
                     entry_i = i
+                    entry_risk = qty * stop_dist
                     entry_fee = fee
                     paid_funding = 0.0
                     if s == 1:
